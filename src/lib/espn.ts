@@ -1,4 +1,5 @@
 import { ownerRealNames } from "./leagueData";
+import { normalizeTeamKey } from "./teams";
 
 // ---------------------------------------------------------------------------
 // ESPN Fantasy Football v3 API client (server-side only).
@@ -107,8 +108,13 @@ function cookieHeader(cfg: LeagueConfig): string | undefined {
   return `espn_s2=${cfg.espnS2}; SWID=${swid}`;
 }
 
+// How long a league response may sit in the server-side data cache. Live
+// scores need to be nearly instant on game day; settings barely ever change.
+export const LIVE_TTL = 10;
+const DEFAULT_TTL = 60;
+
 /** Low-level fetch against the league endpoint with one or more views. */
-async function fetchLeague(views: string[]): Promise<any> {
+async function fetchLeague(views: string[], revalidate: number = DEFAULT_TTL): Promise<any> {
   const cfg = getLeagueConfig();
   const params = new URLSearchParams();
   for (const v of views) params.append("view", v);
@@ -120,8 +126,9 @@ async function fetchLeague(views: string[]): Promise<any> {
       accept: "application/json",
       ...(cookie ? { cookie } : {}),
     },
-    // Cache on the server for 60s so we don't hammer ESPN on every request.
-    next: { revalidate: 60 },
+    // Short on game day, longer for data that rarely moves — so we stay fresh
+    // without hammering ESPN on every request.
+    next: { revalidate },
   });
 
   if (res.status === 401) {
@@ -276,7 +283,7 @@ function currentWeekOf(json: any): number {
 export async function getScoreboard(): Promise<EspnResult<Matchup[]>> {
   const needsCreds = !hasCredentials();
   try {
-    const json = await fetchLeague(["mScoreboard", "mTeam"]);
+    const json = await fetchLeague(["mScoreboard", "mTeam"], LIVE_TTL);
     const week = currentWeekOf(json);
     const matchups = parseMatchups(json, week).filter((m) => m.matchupPeriodId === week);
     return { status: "live", data: matchups, needsCredentials: false, week };
@@ -295,7 +302,7 @@ export async function getSchedule(): Promise<EspnResult<Schedule>> {
   const needsCreds = !hasCredentials();
   const empty: Schedule = { currentWeek: 0, weeks: [], matchups: [] };
   try {
-    const json = await fetchLeague(["mScoreboard", "mTeam", "mSettings"]);
+    const json = await fetchLeague(["mScoreboard", "mTeam", "mSettings"], LIVE_TTL);
     const currentWeek = currentWeekOf(json);
     const matchups = parseMatchups(json, currentWeek);
     const weeks = Array.from(new Set(matchups.map((m) => m.matchupPeriodId))).sort((a, b) => a - b);
@@ -365,7 +372,9 @@ async function fetchHistorySeason(year: number): Promise<any | null> {
   return league ?? null;
 }
 
-const normTeam = (s: string): string => s.toLowerCase().replace(/\s+/g, " ").trim();
+// Letters/digits only, so spacing and punctuation drift in team names doesn't
+// break the manager lookup.
+const normTeam = normalizeTeamKey;
 
 // Team name (normalized) -> real manager name, from the editable ownerRealNames.
 const REAL_BY_TEAM_NAME: Record<string, string> = Object.fromEntries(

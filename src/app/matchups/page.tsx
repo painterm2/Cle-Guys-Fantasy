@@ -3,8 +3,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { colors, fonts } from "@/lib/theme";
 import { Avatar } from "@/components/Avatar";
+import { Freshness } from "@/components/Freshness";
 import { TEAMS, avatarColor } from "@/lib/teams";
 import { espnLeagueUrl } from "@/lib/links";
+import { useLiveFetch } from "@/lib/useLiveFetch";
 import type { Matchup, Schedule, MatchupSide } from "@/lib/espn";
 
 interface MatchupsResponse {
@@ -33,42 +35,29 @@ function previewSchedule(): Schedule {
   return { currentWeek: 1, weeks: [1], matchups };
 }
 
-export default function MatchupsPage() {
-  const [schedule, setSchedule] = useState<Schedule>(previewSchedule);
-  const [meta, setMeta] = useState<{ live: boolean; needsCreds: boolean; error?: string }>({ live: false, needsCreds: false });
-  const [loaded, setLoaded] = useState(false);
-  const [week, setWeek] = useState<number>(1);
+const PREVIEW = previewSchedule();
 
+export default function MatchupsPage() {
+  const { data: res, loaded, refreshing, updatedAt, refresh } = useLiveFetch<MatchupsResponse>("/api/matchups", {
+    intervalMs: 20_000,
+  });
+  const [week, setWeek] = useState<number | null>(null);
+
+  const live = res?.status === "live" && (res.data?.matchups?.length ?? 0) > 0;
+  const schedule: Schedule = live ? res!.data : PREVIEW;
+  const meta = {
+    live,
+    needsCreds: res?.needsCredentials ?? false,
+    error: live ? undefined : res?.error ?? (loaded && !res ? "Could not reach the matchups API." : undefined),
+  };
+
+  // Jump to the live week once, then leave the user's choice alone.
   useEffect(() => {
-    let alive = true;
-    const load = async () => {
-      try {
-        const r = await fetch("/api/matchups");
-        const json = (await r.json()) as MatchupsResponse;
-        if (!alive) return;
-        if (json.status === "live" && json.data.matchups.length > 0) {
-          setSchedule(json.data);
-          setWeek((w) => (w === 1 ? json.data.currentWeek || json.data.weeks[0] : w));
-          setMeta({ live: true, needsCreds: false });
-        } else {
-          setMeta({ live: false, needsCreds: json.needsCredentials, error: json.error });
-        }
-      } catch {
-        if (alive) setMeta({ live: false, needsCreds: false, error: "Could not reach the matchups API." });
-      } finally {
-        if (alive) setLoaded(true);
-      }
-    };
-    load();
-    const t = setInterval(load, 45_000); // keep live scores fresh on game day
-    return () => {
-      alive = false;
-      clearInterval(t);
-    };
-  }, []);
+    if (live && week == null) setWeek(schedule.currentWeek || schedule.weeks[0]);
+  }, [live, week, schedule]);
 
   const weeks = schedule.weeks.length ? schedule.weeks : [1];
-  const activeWeek = weeks.includes(week) ? week : weeks[0];
+  const activeWeek = week != null && weeks.includes(week) ? week : schedule.currentWeek || weeks[0];
   const weekMatchups = useMemo(
     () => schedule.matchups.filter((m) => m.matchupPeriodId === activeWeek),
     [schedule, activeWeek],
@@ -104,10 +93,13 @@ export default function MatchupsPage() {
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <span style={{ fontFamily: fonts.display, fontSize: 22 }}>WEEK {activeWeek}</span>
           {meta.live && activeWeek === schedule.currentWeek && (
-            <span style={{ fontFamily: fonts.condensed, fontSize: 11, background: colors.orange, color: "#fff", padding: "3px 8px", borderRadius: 20, letterSpacing: 1 }}>
-              <span className="cg-live-dot" />
-              CURRENT
-            </span>
+            <>
+              <span style={{ fontFamily: fonts.condensed, fontSize: 11, background: colors.orange, color: "#fff", padding: "3px 8px", borderRadius: 20, letterSpacing: 1 }}>
+                <span className="cg-live-dot" />
+                CURRENT
+              </span>
+              <Freshness updatedAt={updatedAt} refreshing={refreshing} onRefresh={refresh} />
+            </>
           )}
         </div>
         <WeekButton disabled={idx >= weeks.length - 1} onClick={() => setWeek(weeks[idx + 1])}>

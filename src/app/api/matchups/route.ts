@@ -8,6 +8,8 @@ export async function GET() {
   const { leagueId, season } = getLeagueConfig();
   return NextResponse.json(
     { ...result, leagueId, season },
-    { headers: { "Cache-Control": "s-maxage=30, stale-while-revalidate=60" } },
+    // Live scores: never served from a CDN copy. The upstream ESPN call is
+    // itself cached briefly, which is what keeps us off ESPN's back.
+    { headers: { "Cache-Control": "no-store, max-age=0" } },
   );
 }

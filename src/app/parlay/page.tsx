@@ -5,8 +5,10 @@ import { colors, fonts } from "@/lib/theme";
 import { PageTitle, SectionLabel } from "@/components/ui";
 import { OwnerPicker, useActor } from "@/components/OwnerPicker";
 import { useCommish } from "@/components/CommishProvider";
-import { ownerRealNames } from "@/lib/leagueData";
+import { Freshness } from "@/components/Freshness";
+import { managerFor } from "@/lib/leagueData";
 import { useSharedStore, logFeed, timeAgo } from "@/lib/sharedStore";
+import { useLiveFetch } from "@/lib/useLiveFetch";
 import type { Schedule, Matchup } from "@/lib/espn";
 
 // One leg of the week's group parlay.
@@ -23,59 +25,84 @@ interface WeekScore {
   score: number;
 }
 
+type WeekState = "upcoming" | "in_progress" | "final" | "no_data";
+
+interface WeekResult {
+  week: number;
+  state: WeekState;
+  /** Every team's score for the week, lowest first. */
+  scores: WeekScore[];
+  /** The low scorer(s) — more than one only on an exact tie. */
+  lowest: WeekScore[];
+}
+
+/** Scores for one week, lowest first, plus how far along the week is. */
+function weekResult(schedule: Schedule | null, week: number): WeekResult | null {
+  if (!schedule || week < 1) return null;
+  const ms: Matchup[] = schedule.matchups.filter((m) => m.matchupPeriodId === week);
+  if (ms.length === 0) return null;
+
+  const scores: WeekScore[] = [];
+  let allFinal = true;
+  let anyStarted = false;
+  for (const m of ms) {
+    if (m.status !== "final") allFinal = false;
+    if (m.status !== "upcoming") anyStarted = true;
+    scores.push({ team: m.home.name, score: m.home.score });
+    if (m.away) scores.push({ team: m.away.name, score: m.away.score });
+  }
+
+  if (!anyStarted) return { week, state: "upcoming", scores: [], lowest: [] };
+
+  const sorted = [...scores].sort((a, b) => a.score - b.score);
+  // A "final" week where nobody scored means ESPN hasn't posted it, not a 0-0 week.
+  if (sorted.every((sc) => sc.score === 0)) return { week, state: "no_data", scores: [], lowest: [] };
+
+  const min = sorted[0].score;
+  return {
+    week,
+    state: allFinal ? "final" : "in_progress",
+    scores: sorted,
+    lowest: sorted.filter((sc) => sc.score === min),
+  };
+}
+
+/** "Tito ." -> "Tito . (Sean Wallenhorst)" when we know the manager. */
+function withManager(team: string): string {
+  const real = managerFor(team);
+  return real ? `${team} — ${real}` : team;
+}
+
 export default function ParlayPage() {
   const { commish } = useCommish();
   const { data: parlay, loaded: storeLoaded, shared, error, mutate } = useSharedStore<ParlayData>("parlay", {});
-  const [schedule, setSchedule] = useState<Schedule | null>(null);
-  const [espnLoaded, setEspnLoaded] = useState(false);
+  const { data: res, loaded: espnLoaded, refreshing, updatedAt, refresh } = useLiveFetch<{
+    status: string;
+    data: Schedule;
+  }>("/api/matchups", { intervalMs: 30_000 });
   const [week, setWeek] = useState<number | null>(null);
   const { owner, setOwner, actor, identified } = useActor();
   const [pick, setPick] = useState("");
 
-  useEffect(() => {
-    let alive = true;
-    (async () => {
-      try {
-        const r = await fetch("/api/matchups");
-        const json = await r.json();
-        if (!alive) return;
-        if (json.status === "live" && json.data?.matchups?.length > 0) {
-          setSchedule(json.data as Schedule);
-          setWeek(json.data.currentWeek || 1);
-        }
-      } catch {
-        /* banner covers it */
-      } finally {
-        if (alive) setEspnLoaded(true);
-      }
-    })();
-    return () => {
-      alive = false;
-    };
-  }, []);
+  const schedule: Schedule | null =
+    res?.status === "live" && (res.data?.matchups?.length ?? 0) > 0 ? res.data : null;
 
-  // Per-week team scores + whether the week is fully final.
-  const weekInfo = useMemo(() => {
-    if (!schedule || week == null) return null;
-    const ms: Matchup[] = schedule.matchups.filter((m) => m.matchupPeriodId === week);
-    if (ms.length === 0) return null;
-    const scores: WeekScore[] = [];
-    let allFinal = ms.length > 0;
-    let anyStarted = false;
-    for (const m of ms) {
-      if (m.status !== "final") allFinal = false;
-      if (m.status !== "upcoming") anyStarted = true;
-      scores.push({ team: m.home.name, score: m.home.score });
-      if (m.away) scores.push({ team: m.away.name, score: m.away.score });
-    }
-    if (!anyStarted) return { state: "upcoming" as const, lowest: null, allFinal: false };
-    const lowest = scores.reduce((lo, s) => (s.score < lo.score ? s : lo));
-    return { state: allFinal ? ("final" as const) : ("in_progress" as const), lowest, allFinal };
+  // Land on the current week once, then respect whatever week they pick.
+  useEffect(() => {
+    if (schedule && week == null) setWeek(schedule.currentWeek || 1);
   }, [schedule, week]);
 
   const weeks = schedule?.weeks ?? [];
-  const wk = week ?? 1;
+  const wk = week ?? schedule?.currentWeek ?? 1;
   const legs = parlay[String(wk)]?.legs ?? [];
+
+  // Who pays for the Week `wk` parlay: the team that scored lowest the week
+  // BEFORE — you can't bet on games that have already been played, so the
+  // money always comes from the previous week's loser.
+  const lossWeek = wk - 1;
+  const payerWeek = useMemo(() => weekResult(schedule, lossWeek), [schedule, lossWeek]);
+  // The week in progress decides who buys NEXT week's parlay.
+  const liveWeek = useMemo(() => weekResult(schedule, wk), [schedule, wk]);
 
   const addLeg = () => {
     if (!pick.trim() || !identified) return;
@@ -90,11 +117,9 @@ export default function ParlayPage() {
     mutate((cur) => ({ ...cur, [String(wk)]: { legs: (cur[String(wk)]?.legs ?? []).filter((_, i) => i !== idx) } }));
   };
 
-  const payerName = weekInfo?.lowest ? ownerRealNames[weekInfo.lowest.team] ?? null : null;
-
   return (
     <>
-      <PageTitle sub="Lowest points each week buys the group parlay ($5–$10). Everyone else drops a leg here — no more digging through the group chat.">
+      <PageTitle sub="Lowest score one week buys the NEXT week's group parlay ($5–$10). Everyone else drops a leg here — no more digging through the group chat.">
         WEEKLY PARLAY
       </PageTitle>
 
@@ -123,32 +148,92 @@ export default function ParlayPage() {
         </div>
       )}
 
-      {/* This week's payer */}
-      <div style={{ background: colors.brown, borderRadius: 6, padding: "24px 28px", marginBottom: 24, display: "flex", alignItems: "center", gap: 20, flexWrap: "wrap" }}>
+      {/* Who's buying the Week `wk` parlay — decided by Week `lossWeek` scores */}
+      <div style={{ background: colors.brown, borderRadius: 6, padding: "24px 28px", marginBottom: 16, display: "flex", alignItems: "center", gap: 20, flexWrap: "wrap" }}>
         <div style={{ fontSize: 40 }}>💸</div>
         <div style={{ flex: 1, minWidth: 220 }}>
           <div style={{ fontFamily: fonts.condensed, fontSize: 12, letterSpacing: 2, color: colors.orange, fontWeight: 700, marginBottom: 6 }}>
-            WEEK {wk} — {weekInfo?.state === "final" ? "BUYS THE PARLAY" : weekInfo?.state === "in_progress" ? "LOWEST SO FAR (NOT FINAL)" : "LOW SCORER"}
+            {lossWeek >= 1 ? `LOST WEEK ${lossWeek} — BUYS THE WEEK ${wk} PARLAY` : `WEEK ${wk} PARLAY`}
           </div>
+
           {!espnLoaded ? (
             <div style={{ fontFamily: fonts.display, fontSize: 22, color: colors.cream }}>Checking ESPN scores…</div>
-          ) : weekInfo?.lowest ? (
+          ) : lossWeek < 1 ? (
+            <div style={{ fontFamily: fonts.display, fontSize: 21, color: colors.cream }}>
+              Nobody owes for Week 1 — Week 1&apos;s low scorer buys the Week 2 parlay.
+            </div>
+          ) : payerWeek && payerWeek.lowest.length > 0 ? (
             <>
               <div style={{ fontFamily: fonts.display, fontSize: 24, color: colors.cream }}>
-                {weekInfo.lowest.team}
-                {payerName ? ` — ${payerName}` : ""}
+                {payerWeek.lowest.map((lo) => withManager(lo.team)).join("  ·  ")}
               </div>
               <div style={{ fontSize: 14, color: colors.creamMuted, marginTop: 4 }}>
-                {weekInfo.lowest.score.toFixed(1)} points{weekInfo.state === "final" ? " — pays for this week's parlay. Winnings split among everyone else." : " — scores still counting."}
+                {payerWeek.lowest[0].score.toFixed(1)} points — lowest in Week {lossWeek}
+                {payerWeek.lowest.length > 1 ? " (tied — split it)" : ""}
+                {payerWeek.state === "final"
+                  ? `. Buys this week's parlay; winnings split among everyone else.`
+                  : `, but Week ${lossWeek} isn't final yet — this can still change.`}
               </div>
             </>
           ) : (
-            <div style={{ fontFamily: fonts.display, fontSize: 22, color: colors.cream }}>
-              {weekInfo?.state === "upcoming" ? "Week hasn't started yet." : "Scores load from ESPN once the season is underway."}
+            <div style={{ fontFamily: fonts.display, fontSize: 21, color: colors.cream }}>
+              {payerWeek?.state === "upcoming"
+                ? `Week ${lossWeek} hasn't been played yet.`
+                : `No Week ${lossWeek} scores from ESPN yet.`}
+            </div>
+          )}
+
+          {/* The week in progress sets up next week's payer — different thing. */}
+          {liveWeek?.state === "in_progress" && liveWeek.lowest.length > 0 && (
+            <div style={{ fontSize: 13, color: colors.creamMuted, marginTop: 10, paddingTop: 10, borderTop: "1px solid rgba(245,239,228,0.18)" }}>
+              <strong style={{ fontFamily: fonts.condensed, letterSpacing: 1, color: colors.cream }}>IN PROGRESS:</strong>{" "}
+              {withManager(liveWeek.lowest[0].team)} is lowest in Week {wk} so far ({liveWeek.lowest[0].score.toFixed(1)}) — on the hook for the Week{" "}
+              {wk + 1} parlay if it holds.
+            </div>
+          )}
+
+          {schedule && (
+            <div style={{ marginTop: 10 }}>
+              <Freshness updatedAt={updatedAt} refreshing={refreshing} onRefresh={refresh} light />
             </div>
           )}
         </div>
       </div>
+
+      {/* Full week ranking, so there's no argument about who was lowest */}
+      {payerWeek && payerWeek.scores.length > 0 && (
+        <details style={{ background: colors.white, border: `1px solid ${colors.cardBorder}`, borderRadius: 6, padding: "14px 20px", marginBottom: 24 }}>
+          <summary style={{ fontFamily: fonts.condensed, fontSize: 13, letterSpacing: 1.4, fontWeight: 700, color: colors.brown90, cursor: "pointer" }}>
+            WEEK {lossWeek} FINAL SCORES — LOW TO HIGH
+          </summary>
+          <div style={{ marginTop: 12 }}>
+            {payerWeek.scores.map((sc, i) => {
+              const isLow = payerWeek.lowest.some((lo) => lo.team === sc.team);
+              return (
+                <div
+                  key={`${sc.team}-${i}`}
+                  style={{
+                    display: "flex",
+                    alignItems: "baseline",
+                    gap: 10,
+                    padding: "7px 0",
+                    borderTop: i === 0 ? "none" : "1px solid rgba(49,29,0,0.07)",
+                  }}
+                >
+                  <span style={{ fontFamily: fonts.condensed, fontSize: 13, color: colors.brown60, width: 20, flex: "none" }}>{i + 1}</span>
+                  <span style={{ flex: 1, fontSize: 14.5, fontWeight: isLow ? 700 : 500, color: isLow ? colors.orange : colors.brown }}>
+                    {withManager(sc.team)}
+                    {isLow ? "  💸" : ""}
+                  </span>
+                  <span style={{ fontFamily: fonts.display, fontSize: 16, color: isLow ? colors.orange : colors.brown55, flex: "none" }}>
+                    {sc.score.toFixed(1)}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </details>
+      )}
 
       {/* Legs board */}
       <SectionLabel>WEEK {wk} PARLAY LEGS</SectionLabel>

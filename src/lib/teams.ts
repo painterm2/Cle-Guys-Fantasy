@@ -14,6 +14,16 @@ export const TEAMS = [
   "Maker Bae-field",
 ];
 
+/**
+ * Collapse a team name to a comparison key. Team names get retyped with
+ * different spacing and punctuation year to year ("Michael Painter : The
+ * Movie" vs "Michael Painter: The Movie"), so match on letters and digits
+ * only.
+ */
+export function normalizeTeamKey(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
 // Derive up-to-two-letter initials from a team name (mirrors the design's helper).
 export function initialsOf(name: string): string {
   return (

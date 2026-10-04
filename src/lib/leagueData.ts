@@ -1,4 +1,4 @@
-import { TEAMS } from "./teams";
+import { TEAMS, normalizeTeamKey } from "./teams";
 
 // ---------------------------------------------------------------------------
 // League content that lives on THIS site (not in ESPN): rules, punishment
@@ -93,6 +93,17 @@ export const ownerRealNames: Record<string, string> = {
   "Michael Painter : The Movie": "Andrew Rebholz",
   "Maker Bae-field": "Peter Trepke",
 };
+
+// Team name -> real manager, tolerant of spacing/punctuation drift.
+const MANAGER_BY_TEAM_KEY: Record<string, string> = Object.fromEntries(
+  Object.entries(ownerRealNames).map(([team, real]) => [normalizeTeamKey(team), real]),
+);
+
+/** The real manager behind a team name, or null if we don't have them mapped. */
+export function managerFor(team: string | undefined | null): string | null {
+  if (!team) return null;
+  return MANAGER_BY_TEAM_KEY[normalizeTeamKey(team)] ?? null;
+}
 
 // The draft order comes live from ESPN (league draft settings), so there's
 // nothing to keep in sync by hand. This list is only a fallback for when ESPN

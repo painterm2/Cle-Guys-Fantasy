@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import { colors, fonts } from "@/lib/theme";
 import type { Matchup } from "@/lib/espn";
 import { Avatar } from "./Avatar";
 import { avatarColor } from "@/lib/teams";
+import { useLiveFetch } from "@/lib/useLiveFetch";
+import { Freshness } from "./Freshness";
 
 interface ScoreboardResponse {
   status: "live" | "unconfigured" | "error";
@@ -15,50 +16,38 @@ interface ScoreboardResponse {
 }
 
 export function LiveScoreboard({ compact = false }: { compact?: boolean }) {
-  const [res, setRes] = useState<ScoreboardResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    let alive = true;
-    const load = async () => {
-      try {
-        const r = await fetch("/api/scoreboard");
-        const json = (await r.json()) as ScoreboardResponse;
-        if (alive) setRes(json);
-      } catch {
-        if (alive) setRes({ status: "error", data: [], needsCredentials: false, error: "Network error" });
-      } finally {
-        if (alive) setLoading(false);
-      }
-    };
-    load();
-    // Refresh every 45s so scores stay live on game day.
-    const t = setInterval(load, 45_000);
-    return () => {
-      alive = false;
-      clearInterval(t);
-    };
-  }, []);
+  const { data: res, loaded, refreshing, updatedAt, refresh } = useLiveFetch<ScoreboardResponse>("/api/scoreboard", {
+    intervalMs: 20_000,
+  });
+  const loading = !loaded;
 
   const header = (
-    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
-      <span style={{ fontFamily: fonts.display, fontSize: compact ? 18 : 22, letterSpacing: 0.5 }}>
-        LIVE SCOREBOARD
-      </span>
-      <span
-        style={{
-          fontFamily: fonts.condensed,
-          fontSize: 11.5,
-          background: colors.orange,
-          color: "#fff",
-          padding: "3px 9px",
-          borderRadius: 20,
-          letterSpacing: 1,
-        }}
-      >
-        <span className="cg-live-dot" />
-        {res?.week ? `WEEK ${res.week}` : "LIVE"}
-      </span>
+    <div style={{ marginBottom: 14 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+        <span style={{ fontFamily: fonts.display, fontSize: compact ? 18 : 22, letterSpacing: 0.5 }}>
+          LIVE SCOREBOARD
+        </span>
+        <span
+          style={{
+            fontFamily: fonts.condensed,
+            fontSize: 11.5,
+            background: colors.orange,
+            color: "#fff",
+            padding: "3px 9px",
+            borderRadius: 20,
+            letterSpacing: 1,
+            flex: "none",
+          }}
+        >
+          <span className="cg-live-dot" />
+          {res?.week ? `WEEK ${res.week}` : "LIVE"}
+        </span>
+      </div>
+      {res?.status === "live" && (
+        <div style={{ marginTop: 6 }}>
+          <Freshness updatedAt={updatedAt} refreshing={refreshing} onRefresh={refresh} />
+        </div>
+      )}
     </div>
   );
 
