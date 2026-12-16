@@ -3,8 +3,7 @@ import { getLeagueConfig } from "@/lib/espn";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(request: NextRequest) {
-  const week = Number(request.nextUrl.searchParams.get("week"));
+async function getWeek(week: number) {
   if (!Number.isInteger(week) || week < 1 || week > 18) {
     return NextResponse.json({ error: "Specify week=1 through 18" }, { status: 400 });
   }
@@ -40,4 +39,30 @@ export async function GET(request: NextRequest) {
   } catch {
     return NextResponse.json({ error: "Unable to retrieve ESPN boxscores" }, { status: 502 });
   }
+}
+
+export async function GET(request: NextRequest) {
+  const requested = request.nextUrl.searchParams.get("week");
+  if (requested !== "all") return getWeek(Number(requested));
+  // Cleveland Guys regular season: weeks 1–14. Limit concurrent ESPN requests.
+  const weeks = [];
+  for (let start = 1; start <= 14; start += 4) {
+    const batch = Array.from({ length: Math.min(4, 15 - start) }, (_, i) => start + i);
+    const results = await Promise.all(batch.map(async (week) => {
+      try {
+        const response = await getWeek(week);
+        return { ...(await response.json()), week };
+      } catch {
+        return { week, error: "Unable to retrieve week" };
+      }
+    }));
+    weeks.push(...results);
+  }
+  const failedWeeks = weeks.filter(w => w.status !== "live").map(w => w.week);
+  return NextResponse.json({
+    status: failedWeeks.length === 0 ? "live" : failedWeeks.length === 14 ? "error" : "partial",
+    season: getLeagueConfig().season,
+    failedWeeks,
+    weeks,
+  }, { headers: { "Cache-Control": "no-store" } });
 }
