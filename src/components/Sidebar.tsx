@@ -18,6 +18,7 @@ const NAV: { href: string; label: string; commishOnly?: boolean }[] = [
   { href: "/parlay", label: "Weekly Parlay" },
   { href: "/vacation", label: "2028 Draft Location" },
   { href: "/history", label: "History & HOF" },
+  { href: "/league-reviews", label: "League Reviews" },
   { href: "/store", label: "Store" },
   { href: "/draft-room", label: "Draft Room", commishOnly: true },
 ];
